@@ -138,3 +138,71 @@ def test_param_table_uses_documented_libpq_names():
     assert LIBPQ_PARAM_ENV["sslmode"] == "PGSSLMODE"
     assert LIBPQ_PARAM_ENV["connect_timeout"] == "PGCONNECT_TIMEOUT"
     assert all(v.startswith("PG") and v.isupper() for v in LIBPQ_PARAM_ENV.values())
+
+
+def test_client_side_flags_are_ignored_and_named(capsys):
+    env = psql_env(
+        "postgresql://h/db?pgbouncer=true&schema=public&sslmode=require&pgbouncer=1"
+    )
+    assert pg(env) == {"PGHOST": "h", "PGDATABASE": "db", "PGSSLMODE": "require"}
+    assert capsys.readouterr().err.strip() == (
+        "[psql_env] ignoring client-side parameter(s) psql does not use: pgbouncer, schema"
+    )
+
+
+@pytest.mark.parametrize("tls", ["ssl", "sslaccept", "sslfactory", "uselibpqcompat"])
+def test_tls_intent_parameters_are_refused_by_name(tls, capsys):
+    assert psql_env(f"postgresql://h/db?{tls}=true&pgbouncer=true") is None
+    err = capsys.readouterr().err
+    assert f"not connecting: {tls}" in err
+    assert "ignoring" not in err  # a refused URL gets no "ignoring" note
+
+
+def test_foreign_param_sets_are_disjoint_from_libpq_params():
+    from common import IGNORED_CLIENT_PARAMS, REFUSED_FOREIGN_PARAMS, SCHEMA_PARAMS
+
+    sets = [IGNORED_CLIENT_PARAMS, REFUSED_FOREIGN_PARAMS, SCHEMA_PARAMS]
+    for i, a in enumerate(sets):
+        assert not {k.lower() for k in LIBPQ_PARAM_ENV} & a
+        assert all(k == k.lower() for k in a)
+        for b in sets[i + 1 :]:
+            assert not a & b
+
+
+# Explicit, not read from the set: dropping a flag from the set must fail here.
+POOL_FLAGS = [
+    "connection_limit",
+    "pgbouncer",
+    "pool_timeout",
+    "socket_timeout",
+    "statement_cache_size",
+]
+
+
+@pytest.mark.parametrize("flag", POOL_FLAGS)
+def test_every_ignored_pool_flag_still_connects(flag):
+    assert psql_env(f"postgresql://h/db?{flag}=1") is not None
+
+
+@pytest.mark.parametrize("key", ["schema", "currentSchema", "SCHEMA"])
+@pytest.mark.parametrize("value", ["public", "PUBLIC", " public"])
+def test_schema_public_is_ignored(key, value, capsys):
+    assert psql_env(f"postgresql://h/db?{key}={value}") is not None
+    assert "ignoring" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("key", ["schema", "currentSchema"])
+def test_other_schema_is_refused_and_named(key, capsys):
+    assert psql_env(f"postgresql://h/db?{key}=custom") is None
+    err = capsys.readouterr().err
+    assert f"not connecting: {key.lower()}" in err and "custom" not in err
+
+
+def test_foreign_names_match_case_insensitively(capsys):
+    assert psql_env("postgresql://h/db?PgBouncer=true") is not None
+    assert psql_env("postgresql://h/db?SSL=true") is None
+    assert "not connecting: ssl" in capsys.readouterr().err
+
+
+def test_libpq_keys_stay_case_sensitive():
+    assert psql_env("postgresql://h/db?SSLMODE=require") is None  # libpq rejects it too

@@ -17,8 +17,9 @@ Wiring:
     hooks/common.py `psql_env`): one host or none, libpq query parameters
     such as `?sslmode=require` or `?host=/var/run/postgresql` honoured. A
     keyword/value conninfo string, more than one host, or a query parameter
-    libpq does not know (e.g. `?ssl=true`) disables recall, and inherited PG*
-    variables are ignored.
+    libpq does not know (e.g. `?ssl=true`, or a `?schema=` other than
+    `public`) disables recall; `?pgbouncer=true`-style pool flags and
+    `?schema=public` are ignored, and so are inherited PG* variables.
   * Optionally set CLAUDE_DIR to override the config dir (default: ~/.claude).
 
 If BRAIN_ENABLED is false OR DATABASE_URL is unset, the hook is a clean
@@ -200,7 +201,7 @@ def query_memories(keywords: list[str]) -> list[dict]:
     env = psql_env(conn)
     if env is None:
         # Fail closed: never fall back to putting the URL in argv.
-        print("[recall] skipped: unparseable connection string", file=sys.stderr)
+        print("[recall] skipped: unusable connection string", file=sys.stderr)
         return []
 
     try:

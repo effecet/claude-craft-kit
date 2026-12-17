@@ -1085,7 +1085,7 @@ def _pending_from_db() -> str | None:
     """Query the optional backend's `pending` table. None if unavailable.
 
     Never raises: every failure mode (no backend configured, no psql on PATH,
-    unparseable URL, unreachable database, query timeout) returns None so the
+    unusable URL (unparseable or refused), unreachable database, query timeout) returns None so the
     caller can fall back to the file tier.
     """
     if not BRAIN_ENABLED:
@@ -1099,7 +1099,7 @@ def _pending_from_db() -> str | None:
             return None
         env = psql_env(conn)
         if env is None:
-            print("[session_start] pending: unparseable connection string", file=sys.stderr)
+            print("[session_start] pending: unusable connection string", file=sys.stderr)
             return None
 
         result = _run_psql(env, _counts_sql(), _items_sql())

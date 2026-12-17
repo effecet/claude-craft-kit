@@ -178,7 +178,7 @@ def test_query_memories_fails_closed_on_an_unparseable_url(bad, monkeypatch, cap
     monkeypatch.setattr(pr, "resolve_connection_string", lambda: bad)
     monkeypatch.setattr(pr.subprocess, "run", lambda *a, **k: pytest.fail("psql ran"))
     assert pr.query_memories(["deploy"]) == []
-    assert "unparseable connection string" in capsys.readouterr().err
+    assert "unusable connection string" in capsys.readouterr().err
 
 
 def test_query_memories_logs_without_the_secret_when_psql_times_out(

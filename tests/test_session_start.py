@@ -419,7 +419,42 @@ class TestPendingSectionFailsOpen:
 
         monkeypatch.setattr(ss.subprocess, "run", explode)
         assert ss.pending_section().strip() == "## Pending\nNone."
-        assert "unparseable connection string" in capsys.readouterr().err
+        assert "unusable connection string" in capsys.readouterr().err
+
+    def test_an_unknown_tls_parameter_refuses_the_url(self, monkeypatch, capsys) -> None:
+        # `ssl=true` is node-postgres/JDBC TLS intent libpq does not read;
+        # dropping it would connect with sslmode=prefer, so nothing runs.
+        monkeypatch.setattr(
+            ss, "resolve_connection_string", lambda *a: "postgresql://u:p@h/db?ssl=true"
+        )
+
+        def explode(*a, **k):
+            raise AssertionError("must not shell out on a refused URL")
+
+        monkeypatch.setattr(ss.subprocess, "run", explode)
+        assert ss.pending_section().strip() == "## Pending\nNone."
+        err = capsys.readouterr().err
+        assert "not connecting: ssl" in err and "unusable connection string" in err
+
+    def test_a_client_side_pooler_flag_is_ignored(self, monkeypatch, capsys) -> None:
+        monkeypatch.setattr(
+            ss,
+            "resolve_connection_string",
+            lambda *a: "postgresql://u:p@h:5433/db?pgbouncer=true&sslmode=require",
+        )
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured["env"] = kwargs.get("env") or {}
+            return _FakeCompleted(0, "")
+
+        monkeypatch.setattr(ss.subprocess, "run", fake_run)
+        ss.pending_section()
+        assert captured["env"]["PGSSLMODE"] == "require"
+        assert not any("pgbouncer" in k.lower() for k in captured["env"])
+        assert "ignoring client-side parameter(s) psql does not use: pgbouncer" in (
+            capsys.readouterr().err
+        )
 
     def test_a_missing_psql_falls_back_instead_of_raising(
         self, monkeypatch, capsys

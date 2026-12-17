@@ -39,7 +39,10 @@ export BRAIN_ENABLED="false"
 
 # If BRAIN_ENABLED=true, point recall at your Postgres-backed memory store.
 # Use the postgresql:// (or postgres://) URL form (one host; libpq ?query parameters such as
-# sslmode work; one libpq does not know, like ?ssl=true, disables the query).
+# sslmode work, with libpq's meaning: require encrypts without verifying the
+# certificate; pool flags like ?pgbouncer=true and ?schema=public are ignored;
+# any other parameter libpq does not know, like ?ssl=true or ?schema=other,
+# disables the query).
 # It reaches psql through PG* env vars, never argv; inherited PG* vars are
 # ignored.
 # export DATABASE_URL="postgresql://postgres.<project-ref>:<password>@aws-0-<region>.pooler.supabase.com:6543/postgres"

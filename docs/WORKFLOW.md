@@ -89,8 +89,9 @@ enable:
 
 1. Set `BRAIN_ENABLED=true` and `DATABASE_URL=…` in your config (see `config.example.sh`).
    `DATABASE_URL` must be a `postgresql://` (or `postgres://`) URL with one host (libpq query parameters
-   such as `?sslmode=require` are honoured; one `libpq` does not know, like `?ssl=true`,
-   disables the query). The hooks pass it to `psql` through `PG*` environment variables,
+   such as `?sslmode=require` are honoured with libpq's meaning; pool flags like
+   `?pgbouncer=true` and `?schema=public` are ignored; any other parameter `libpq` does
+   not know, like `?ssl=true` or a `?schema=` other than `public`, disables the query). The hooks pass it to `psql` through `PG*` environment variables,
    never on the command line, and ignore inherited `PG*` variables.
 2. Stand up a Postgres-backed memory store. A ready-made one:
    [**memory-persistor**](https://github.com/effecet/memory-persistor) — a memory MCP
