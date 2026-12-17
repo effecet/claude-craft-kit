@@ -6,6 +6,8 @@ mirrored in every hook entry point.
 """
 
 import os
+import sys
+import urllib.parse
 from pathlib import Path
 
 
@@ -72,3 +74,156 @@ def encode_project_path(source: str | Path) -> str:
         '-home-user'
     """
     return str(source).replace("/", "-").replace(".", "-")
+
+
+# Query parameters other clients' URLs carry that libpq does not accept
+# (JDBC, Prisma, node-postgres, pgbouncer setups). Only these are ever named in
+# the refusal message: any other unknown key may be part of a mis-encoded
+# password (`u:ab?secret=x@h`), so it is counted, never printed.
+KNOWN_FOREIGN_PARAMS = frozenset({
+    "ssl",
+    "sslaccept",
+    "sslfactory",
+    "pgbouncer",
+    "schema",
+    "currentschema",
+    "connection_limit",
+    "pool_timeout",
+    "socket_timeout",
+    "statement_cache_size",
+    "uselibpqcompat",
+})
+
+# libpq URI query parameters and the environment variable each one maps to,
+# from the PostgreSQL docs ("libpq Environment Variables"). A URL with a
+# parameter missing here is refused, as libpq refuses it.
+LIBPQ_PARAM_ENV = {
+    "host": "PGHOST",
+    "hostaddr": "PGHOSTADDR",
+    "port": "PGPORT",
+    "dbname": "PGDATABASE",
+    "user": "PGUSER",
+    "password": "PGPASSWORD",
+    "passfile": "PGPASSFILE",
+    "require_auth": "PGREQUIREAUTH",
+    "channel_binding": "PGCHANNELBINDING",
+    "service": "PGSERVICE",
+    "options": "PGOPTIONS",
+    "application_name": "PGAPPNAME",
+    "sslmode": "PGSSLMODE",
+    "sslnegotiation": "PGSSLNEGOTIATION",
+    "sslcompression": "PGSSLCOMPRESSION",
+    "sslcert": "PGSSLCERT",
+    "sslkey": "PGSSLKEY",
+    "sslcertmode": "PGSSLCERTMODE",
+    "sslrootcert": "PGSSLROOTCERT",
+    "sslcrl": "PGSSLCRL",
+    "sslcrldir": "PGSSLCRLDIR",
+    "sslsni": "PGSSLSNI",
+    "requirepeer": "PGREQUIREPEER",
+    "ssl_min_protocol_version": "PGSSLMINPROTOCOLVERSION",
+    "ssl_max_protocol_version": "PGSSLMAXPROTOCOLVERSION",
+    "gssencmode": "PGGSSENCMODE",
+    "krbsrvname": "PGKRBSRVNAME",
+    "gsslib": "PGGSSLIB",
+    "gssdelegation": "PGGSSDELEGATION",
+    "connect_timeout": "PGCONNECT_TIMEOUT",
+    "client_encoding": "PGCLIENTENCODING",
+    "target_session_attrs": "PGTARGETSESSIONATTRS",
+    "load_balance_hosts": "PGLOADBALANCEHOSTS",
+    "min_protocol_version": "PGMINPROTOCOLVERSION",
+    "max_protocol_version": "PGMAXPROTOCOLVERSION",
+    "oauth_ca_file": "PGOAUTHCAFILE",
+}
+
+
+def psql_env(conn: str) -> dict[str, str] | None:
+    """Translate a `postgresql://` URL into PG* environment variables for psql.
+
+    The URL is deliberately NOT passed as an argv element: argv is
+    world-readable via `ps`, and it is embedded in `subprocess.TimeoutExpired`'s
+    string form, so a routine timeout would print the password into a hook's
+    stderr. Run psql with no connection argument and `env=` this dict instead.
+
+    Accepted: `postgresql://` or `postgres://` URLs, also with a driver suffix
+    such as `postgresql+psycopg://`, with one host (or none, for libpq's
+    default socket), percent-encoded components, and any libpq query parameter
+    in LIBPQ_PARAM_ENV (e.g. `?host=/var/run/postgresql` for a socket
+    directory, `sslmode`, `sslrootcert`, `channel_binding`, `options`). Query
+    parameters override the URL's own parts, as in libpq.
+
+    Returns None — the caller must skip the query, never fall back to argv —
+    for a keyword/value conninfo string, more than one host (in the URL or in a
+    `host`/`hostaddr`/`port` parameter), a query parameter libpq does not know
+    (e.g. `?ssl=true`, which libpq rejects; ignoring it could silently connect
+    without the TLS it asked for), a parameter with no `=`, or anything that
+    does not parse.
+
+    The result is a COMPLETE replacement environment for `subprocess.run(env=)`:
+    the process environment minus every inherited PG* variable, plus the URL's.
+    Do not merge it into another env, which would bring the PG* variables back.
+
+    Every inherited PG* variable is dropped first: an ambient PGHOSTADDR
+    outranks PGHOST, a stale PGDATABASE/PGUSER/PGPASSWORD would fill in
+    whatever this URL omits, and PGSERVICE or PGPASSFILE could redirect the
+    whole connection. `~/.pgpass` at its default path still applies.
+    """
+    scheme, sep, _ = conn.partition("://")
+    if not sep or scheme.lower().split("+", 1)[0] not in ("postgresql", "postgres"):
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(conn)
+        port = parsed.port  # raises ValueError on a non-numeric or multi-host port
+        hostport = parsed.netloc.rpartition("@")[2]
+        if hostport.startswith("["):
+            # IPv6 literal; unquoted so a zone ID like %25eth0 becomes %eth0
+            host = urllib.parse.unquote(hostport[1 : hostport.index("]")])
+        else:
+            host = urllib.parse.unquote(hostport.split(":", 1)[0])
+    except ValueError:
+        return None
+    if "," in host:
+        return None  # multi-host: one PGHOST/PGPORT pair can't express it
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+    if host:
+        env["PGHOST"] = host
+    if port is not None:
+        env["PGPORT"] = str(port)
+    if parsed.username:
+        env["PGUSER"] = urllib.parse.unquote(parsed.username)
+    if parsed.password:
+        env["PGPASSWORD"] = urllib.parse.unquote(parsed.password)
+    database = urllib.parse.unquote(parsed.path.lstrip("/"))
+    if database:
+        env["PGDATABASE"] = database
+
+    # Split by hand: parse_qsl decodes `+` as a space, libpq does not.
+    unknown = []
+    for pair in parsed.query.split("&"):
+        if not pair:
+            continue  # a stray `&`
+        key, sep, value = pair.partition("=")
+        if not sep:
+            return None  # libpq rejects a parameter with no `=`
+        key = urllib.parse.unquote(key)
+        value = urllib.parse.unquote(value)
+        var = LIBPQ_PARAM_ENV.get(key)
+        if var is None:
+            unknown.append(key)
+        elif key in ("host", "hostaddr", "port") and "," in value:
+            return None  # one host only, as in the URL itself
+        else:
+            env[var] = value
+    if unknown:
+        # Never a value, and a name only from KNOWN_FOREIGN_PARAMS.
+        keys = set(unknown)
+        shown = sorted(keys & KNOWN_FOREIGN_PARAMS)
+        rest = len(keys - KNOWN_FOREIGN_PARAMS)
+        named = ", ".join(shown + ([f"{rest} other"] if rest else []))
+        print(
+            f"[psql_env] unknown connection parameter(s), not connecting: {named}",
+            file=sys.stderr,
+        )
+        return None
+    return env
