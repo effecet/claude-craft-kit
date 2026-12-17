@@ -171,7 +171,12 @@ def main() -> None:
     for m in memories:
         lines.append(f"- [{m['tier']}] {m['name']} ({m['type']}): {m['observations']}")
 
-    print("\n".join(lines))
+    # JSON rather than plain stdout: the model gets the same text either way,
+    # and tools that read hook JSON (such as Claude Code mods) can show it too.
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "UserPromptSubmit",
+        "additionalContext": "\n".join(lines),
+    }}))
 
 
 if __name__ == "__main__":
