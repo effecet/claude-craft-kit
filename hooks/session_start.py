@@ -20,7 +20,6 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.parse
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -29,7 +28,7 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 from _state import make_fresh_state, write_state_atomic
-from common import resolve_connection_string
+from common import psql_env, resolve_connection_string
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_DIR", str(Path.home() / ".claude")))
 STATE_FILE = CLAUDE_DIR / "session/state.json"
@@ -1053,42 +1052,6 @@ def _render_pending_legacy(stdout: str) -> str:
     return header + "\n" + "\n".join(lines) + "\n"
 
 
-def _psql_env(conn: str) -> dict[str, str] | None:
-    """Translate a Postgres URL into PG* environment variables.
-
-    The connection string is deliberately NOT passed as an argv element:
-    argv is world-readable via `ps`, and — more sharply — it is embedded in
-    `subprocess.TimeoutExpired`'s string form, so a routine 5-second timeout
-    would print the password into the hook's stderr. Returns None if the URL
-    can't be parsed, so the caller falls back rather than guessing.
-    """
-    parsed = urllib.parse.urlsplit(conn)
-    if not parsed.hostname:
-        return None
-
-    # Drop every inherited PG* variable before setting our own. Two reasons:
-    # an ambient PGHOSTADDR outranks PGHOST and would silently point psql at a
-    # different server than the URL names, and a stale PGDATABASE/PGUSER would
-    # fill in any component this URL happens to omit. PGSERVICE and PGPASSFILE
-    # can likewise redirect the whole connection.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
-
-    env["PGHOST"] = parsed.hostname
-    if parsed.port:
-        env["PGPORT"] = str(parsed.port)
-    if parsed.username:
-        env["PGUSER"] = urllib.parse.unquote(parsed.username)
-    if parsed.password:
-        env["PGPASSWORD"] = urllib.parse.unquote(parsed.password)
-    database = parsed.path.lstrip("/")
-    if database:
-        env["PGDATABASE"] = urllib.parse.unquote(database)
-    sslmode = urllib.parse.parse_qs(parsed.query).get("sslmode")
-    if sslmode:
-        env["PGSSLMODE"] = sslmode[0]
-    return env
-
-
 def _run_psql(env: dict[str, str], *statements: str) -> subprocess.CompletedProcess:
     """Run statements in ONE psql connection, tab-separated, tuples only.
 
@@ -1122,7 +1085,7 @@ def _pending_from_db() -> str | None:
     """Query the optional backend's `pending` table. None if unavailable.
 
     Never raises: every failure mode (no backend configured, no psql on PATH,
-    unparseable URL, unreachable database, query timeout) returns None so the
+    unusable URL (unparseable or refused), unreachable database, query timeout) returns None so the
     caller can fall back to the file tier.
     """
     if not BRAIN_ENABLED:
@@ -1134,9 +1097,9 @@ def _pending_from_db() -> str | None:
         if not shutil.which("psql"):
             print("[session_start] pending: psql not on PATH", file=sys.stderr)
             return None
-        env = _psql_env(conn)
+        env = psql_env(conn)
         if env is None:
-            print("[session_start] pending: unparseable connection string", file=sys.stderr)
+            print("[session_start] pending: unusable connection string", file=sys.stderr)
             return None
 
         result = _run_psql(env, _counts_sql(), _items_sql())
